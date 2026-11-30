@@ -1,138 +1,170 @@
 # Network Threat Detection & Hunting Lab
 
-A self-contained blue-team lab: generate realistic network traffic with five
-embedded attacks, ship it through a log pipeline into Splunk, write detections
-for each attack, and run a forensic investigation that traces every alert back
-to a single compromised host.
+A blue-team detection engineering lab built end to end. It generates realistic network traffic containing five embedded attacks, converts the packet capture into SIEM-ready logs, ingests them into Splunk, and detects every attack with SPL. The five detections are then correlated back to a single compromised host.
 
-**Stack:** Python (Scapy), Wireshark, Splunk (SIEM), SPL, MITRE ATT&CK
+**Stack:** Python · Scapy · Wireshark · Splunk · SPL · MITRE ATT&CK
+
+---
+
+## Results at a glance
+
+Each detection reduces thousands of events to a single row identifying the attacker.
+
+| # | Detection | MITRE ATT&CK | Result |
+|---|-----------|--------------|--------|
+| 1 | Port scan | T1046 / T1595 | `203.0.113.37` probed **209 ports** across 5 hosts |
+| 2 | SSH brute force | T1110 | `203.0.113.37` → `10.0.0.50`, **160 attempts** |
+| 3 | C2 beaconing | T1071 / T1571 | `10.0.0.50` → `203.0.113.37` every **60.2 s**, coefficient of variation **0.014** |
+| 4 | DNS tunneling | T1048.003 / T1071.004 | `10.0.0.50` → `exfil-c2.com`, **180 unique queries**, avg label length **39.8** |
+| 5 | Data exfiltration | T1041 / T1048 | `10.0.0.50` → `198.51.100.23`, **1.4 MB** outbound |
+
+**Correlation:** `10.0.0.50` is the target of detections 1–2 and the source of detections 3–5. Together they form one kill chain on one host:
+reconnaissance → initial access → command and control → exfiltration.
+
+---
+
+## How it works
+
+```
+generate_traffic.py  →  lab.pcap  →  pcap_to_logs.py  →  conn.csv + dns.csv  →  Splunk  →  SPL detections
+   (Scapy)            (12,147 pkts)    (flow builder)     (1,960 flows /           (index=netlab)
+                                                            780 DNS queries)
+```
+
+**1. Traffic generation (`generate_traffic.py`).** Scapy builds every packet, including full TCP handshakes and DNS query/response pairs, each with an explicit timestamp. A benign baseline of web browsing and DNS lookups from ~30 workstations provides the noise the attacks hide in. That baseline is what shows the detections are selective rather than matching everything.
+
+**2. Log extraction (`pcap_to_logs.py`).** Production SOCs don't send raw packets to a SIEM. A sensor such as Zeek emits flow metadata. This script plays that role: it folds 12,147 packets into 1,960 bidirectional connection records (`conn.csv`, modeled on Zeek's `conn.log`) and 780 DNS query records (`dns.csv`).
+
+**3. SIEM ingestion.** Both logs are loaded into a dedicated `netlab` index under two sourcetypes, `netlab:conn` and `netlab:dns`. The timestamp is parsed from each record rather than taken from ingestion time, which the beacon analytic depends on.
+
+**4. Detection.** One SPL search per attack, shown below.
 
 ---
 
 ## The scenario
 
-One internal workstation — `10.0.0.50` — gets compromised and the whole
-attack chain runs through it:
+| Host | Role |
+|------|------|
+| `10.0.0.10` – `10.0.0.40` | Ordinary workstations (benign baseline) |
+| `10.0.0.1` | Gateway / internal DNS resolver |
+| **`10.0.0.50`** | **Compromised host** |
+| `203.0.113.37` | External attacker and C2 server |
+| `198.51.100.23` | Exfiltration drop site |
+| `data.exfil-c2.com` | Attacker-controlled domain for DNS tunneling |
 
-| # | Attack | Who → Who | MITRE ATT&CK |
-|---|--------|-----------|--------------|
-| 1 | Port scan | attacker `203.0.113.37` → subnet | T1595 / T1046 |
-| 2 | SSH brute force | attacker → `10.0.0.50:22` | T1110 |
-| 3 | C2 beaconing | `10.0.0.50` → C2 (low jitter) | T1071 / T1571 |
-| 4 | DNS tunneling | `10.0.0.50` → `data.exfil-c2.com` | T1048.003 / T1071.004 |
-| 5 | Data exfiltration | `10.0.0.50` → `198.51.100.23` | T1041 / T1048 |
-
-Correlating the five detections, every one points at `10.0.0.50`. That is the
-incident-response conclusion the lab is designed to let you reach on your own.
+All external addresses come from the RFC 5737 documentation ranges, so nothing in the lab points to a real host.
 
 ---
 
-## Pipeline
+## Detections
 
+### 1. Port scan
+One source contacting an unusually high number of distinct destination ports. Benign hosts touch at most 2.
+
+```spl
+index=netlab sourcetype=netlab:conn
+| stats dc(dest_port) as distinct_ports, values(dest) as targets by src
+| where distinct_ports > 50
+| sort - distinct_ports
 ```
-generate_traffic.py  →  lab.pcap  →  pcap_to_logs.py  →  conn.csv + dns.csv  →  Splunk  →  detections + dashboard  →  IR report
+![Port scan detection](screenshots/01_port_scan.png)
+
+### 2. SSH brute force
+Repeated SSH connections from one source to one destination. Grouping by both `src` and `dest` matters: grouping by source alone also counts the port scan's single port-22 probe against each scanned host, inflating the count and listing hosts that were never brute-forced.
+
+```spl
+index=netlab sourcetype=netlab:conn dest_port=22
+| stats count as attempts by src, dest
+| where attempts > 20
+| sort - attempts
 ```
+![SSH brute force detection](screenshots/02_ssh_bruteforce.png)
+
+### 3. C2 beaconing
+Malware checks in on a near-fixed schedule, so **regularity** is the signal rather than volume. `streamstats` gets the time since the previous connection for each source/destination pair. The search then measures how consistent those gaps are using the coefficient of variation (standard deviation ÷ mean). Because it is scale-independent, one threshold works whether a beacon fires every 5 seconds or every 5 minutes. The `avg_interval > 5` filter excludes activity that is frequent but irregular, such as the port scan and brute force.
+
+```spl
+index=netlab sourcetype=netlab:conn
+| sort 0 src dest _time
+| streamstats current=f last(_time) as prev_time by src dest
+| eval gap = _time - prev_time
+| where isnotnull(gap)
+| stats count as beacons, avg(gap) as avg_interval, stdev(gap) as jitter by src dest
+| eval cv = round(jitter / avg_interval, 3)
+| eval avg_interval = round(avg_interval, 1), jitter = round(jitter, 2)
+| where beacons >= 20 AND avg_interval > 5 AND cv < 0.1
+| sort cv
+```
+![C2 beacon detection](screenshots/03_c2_beacon.png)
+
+*55 connections produce 54 intervals, which is why the result shows 54.*
+
+### 4. DNS tunneling
+Data smuggled out inside DNS query names. There are two signals: long subdomain labels (benign labels average 6–9 characters, tunneled ones ~40), and every query being unique, since each one carries a different chunk of data.
+
+```spl
+index=netlab sourcetype=netlab:dns
+| rex field=query "(?<parent_domain>[^.]+\.[^.]+)$"
+| stats count as queries, avg(longest_label) as avg_label_len, max(longest_label) as max_label_len, dc(query) as unique_subdomains by src, parent_domain
+| eval avg_label_len = round(avg_label_len, 1)
+| where queries > 20 AND avg_label_len > 20
+| sort - queries
+```
+![DNS tunneling detection](screenshots/04_dns_tunnel.png)
+
+### 5. Data exfiltration
+A large outbound transfer to a single external host. The largest benign flow in the dataset is about 400 bytes.
+
+```spl
+index=netlab sourcetype=netlab:conn
+| stats sum(bytes_out) as total_out by src, dest
+| where total_out > 1000000
+| sort - total_out
+| eval MB_out = round(total_out / 1024 / 1024, 2)
+```
+![Data exfiltration detection](screenshots/05_data_exfil.png)
 
 ---
 
-## Project phases
+## Running it
 
-- [x] **Phase 1** — PCAP generator (`generate_traffic.py`)
-- [x] **Phase 2** — Log pipeline (`pcap_to_logs.py`)
-- [ ] **Phase 3** — Splunk install + data onboarding
-- [ ] **Phase 4** — 5 SPL detections (incl. streamstats beacon analytic)
-- [ ] **Phase 5** — Multi-panel SOC dashboard
-- [ ] **Phase 6** — Wireshark forensics + IR report (MITRE ATT&CK)
+Requires Python 3 and Scapy.
 
----
-
-## Phase 0 — Set up (Windows)
-
-**1. Install Python 3.** Download from <https://python.org/downloads/>. In the
-installer, **check "Add python.exe to PATH"** before clicking Install.
-
-Verify in a new PowerShell window:
-```powershell
-python --version
-```
-
-**2. Get the project folder.** Put `generate_traffic.py`, `pcap_to_logs.py`,
-and `requirements.txt` in a folder, e.g. `C:\net-threat-lab`. Then:
-```powershell
-cd C:\net-threat-lab
-python -m venv venv
-venv\Scripts\activate
+```bash
 pip install -r requirements.txt
+python generate_traffic.py     # writes lab.pcap
+python pcap_to_logs.py         # writes conn.csv and dns.csv
 ```
-Your prompt should now start with `(venv)`.
 
-> **No Npcap needed for the scripts.** Scapy needs Npcap only to sniff or send
-> on a live network card. This lab never touches a live interface — it only
-> *writes* and *reads* `.pcap` files — so plain `pip install scapy` is all the
-> scripts need. (Install Npcap anyway when you install Wireshark, so Wireshark
-> can dissect the capture cleanly.)
+The generator is seeded, so every run produces identical data. Load `conn.csv` and `dns.csv` into a Splunk index named `netlab` with sourcetypes `netlab:conn` and `netlab:dns`, then run the searches in `detections/`. `lab.pcap` opens directly in Wireshark.
 
 ---
 
-## Phase 1 — Generate the traffic
+## Repository layout
 
-```powershell
-python generate_traffic.py
 ```
-Writes `lab.pcap` (~12,000 packets). The `--seed` flag makes it reproducible;
-`--out` changes the filename.
-
-Open `lab.pcap` in **Wireshark** and poke around — you should see ordinary
-HTTPS/DNS traffic with the attacks mixed in. Useful display filters:
-
-| Goal | Wireshark filter |
-|------|------------------|
-| See the port scan | `ip.src == 203.0.113.37 && tcp.flags.syn == 1 && tcp.flags.ack == 0` |
-| See SSH brute force | `ip.dst == 10.0.0.50 && tcp.port == 22` |
-| See the C2 beacon | `ip.src == 10.0.0.50 && ip.dst == 203.0.113.37` |
-| See DNS tunneling | `dns.qry.name contains "exfil-c2"` |
-| See the exfil | `ip.src == 10.0.0.50 && ip.dst == 198.51.100.23` |
+├── generate_traffic.py    Scapy traffic generator (benign baseline + 5 attacks)
+├── pcap_to_logs.py        PCAP → conn.csv / dns.csv
+├── detections/            The five SPL searches, each annotated with logic and MITRE mapping
+├── screenshots/           Splunk results for each detection
+├── lab.pcap               Generated capture
+├── conn.csv, dns.csv      Generated logs
+└── requirements.txt
+```
 
 ---
 
-## Phase 2 — Extract the logs
+## Limitations
 
-```powershell
-python pcap_to_logs.py
-```
-Writes two Splunk-ready CSVs:
+- **Synthetic data.** I authored the attacks, so the detections are tuned to known behavior. Real traffic is noisier, and the thresholds would need tuning against a measured baseline and an acceptable false-positive rate.
+- **Thresholds are empirical.** They sit in the clear gap between the benign and malicious populations in this dataset. They are not statistically validated.
+- **Evasion.** A slow scan or a beacon with heavy jitter would slip past these searches. Next steps would be longer time windows, destination rarity, and payload-size consistency.
+- **Search-time only.** The detections are not deployed as scheduled alerts, since Splunk Free does not support alerting.
 
-- **`conn.csv`** — one row per TCP flow: `_time, src, src_port, dest,
-  dest_port, proto, pkts, bytes_out, bytes_in, bytes_total, duration, flags`
-- **`dns.csv`** — one row per DNS query: `_time, src, dst, query,
-  query_length, longest_label, qtype`
+## Roadmap
 
-### What good output looks like
-
-Roughly:
-```
-conn flows:  ~1,960      dns queries:  ~780
-```
-Spot-checks that confirm the attacks survived into the logs:
-
-| Attack | Expected signal in the CSV |
-|--------|----------------------------|
-| Port scan | `203.0.113.37` has ~209 distinct `dest_port` values; no benign host exceeds ~2 |
-| SSH brute force | ~160 flows `203.0.113.37 → 10.0.0.50` on `dest_port 22` |
-| C2 beacon | 55 flows `10.0.0.50 → 203.0.113.37:443`, ~60 s apart, interval stdev < 1 s |
-| DNS tunnel | 180 queries `10.0.0.50 → *.exfil-c2.com`, `longest_label` up to 50 |
-| Data exfil | one flow `10.0.0.50 → 198.51.100.23:443` with ~1.4 M `bytes_out` |
-
-Once your numbers look like this, you're ready for Phase 3 (Splunk).
-
----
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| `generate_traffic.py` | Scapy PCAP generator — benign baseline + 5 attacks |
-| `pcap_to_logs.py` | Log-extraction pipeline — PCAP → `conn.csv` + `dns.csv` |
-| `requirements.txt` | Python dependencies (Scapy) |
-| `lab.pcap` | Generated capture (created by Phase 1) |
-| `conn.csv`, `dns.csv` | Generated logs (created by Phase 2) |
+- [x] Traffic generator and log pipeline
+- [x] Splunk ingestion
+- [x] Five SPL detections
+- [ ] Multi-panel SOC dashboard
+- [ ] Wireshark packet-level forensics and incident report mapped to MITRE ATT&CK
