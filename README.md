@@ -14,14 +14,14 @@ Each detection reduces thousands of events to a single row identifying the attac
 
 | # | Detection | MITRE ATT&CK | Result |
 |---|-----------|--------------|--------|
-| 1 | Port scan | T1046 / T1595 | `203.0.113.37` probed **209 ports** across 5 hosts |
-| 2 | SSH brute force | T1110 | `203.0.113.37` → `10.0.0.50`, **160 attempts** |
-| 3 | C2 beaconing | T1071 / T1571 | `10.0.0.50` → `203.0.113.37` every **60.2 s**, coefficient of variation **0.014** |
+| 1 | Port scan | T1595 | `203.0.113.37` probed **209 ports** across 5 hosts |
+| 2 | SSH brute force | T1110.001 | `203.0.113.37` → `10.0.0.50`, **160 attempts** |
+| 3 | C2 beaconing | T1071.001 | `10.0.0.50` → `203.0.113.37` every **60.2 s**, coefficient of variation **0.014** |
 | 4 | DNS tunneling | T1048.003 / T1071.004 | `10.0.0.50` → `exfil-c2.com`, **180 unique queries**, avg label length **39.8** |
-| 5 | Data exfiltration | T1041 / T1048 | `10.0.0.50` → `198.51.100.23`, **1.4 MB** outbound |
+| 5 | Data exfiltration | T1048.002 | `10.0.0.50` → `198.51.100.23`, **1.4 MB** outbound |
 
 **Correlation:** `10.0.0.50` is the target of detections 1–2 and the source of detections 3–5. Together they form one kill chain on one host:
-reconnaissance → initial access → command and control → exfiltration.
+reconnaissance → initial access → command and control → exfiltration. Every detection was then verified at the packet level in Wireshark and written up in an [incident response report](reports/incident_report.md).
 
 ---
 
@@ -115,7 +115,7 @@ index=netlab sourcetype=netlab:dns
 ![DNS tunneling detection](screenshots/04_dns_tunnel.png)
 
 ### 5. Data exfiltration
-A large outbound transfer to a single external host. The largest benign flow in the dataset is about 400 bytes.
+A large outbound transfer to a single external host. The largest benign source→destination total in the dataset is under 3,000 bytes.
 
 ```spl
 index=netlab sourcetype=netlab:conn
@@ -132,7 +132,7 @@ index=netlab sourcetype=netlab:conn
 
 All five detections are combined into a single Splunk dashboard ([`dashboards/soc_dashboard.xml`](dashboards/soc_dashboard.xml)). A base search runs every detection once and normalizes the results into one table, which feeds the KPI tiles and the correlation panel. The remaining panels visualize each attack against the benign baseline.
 
-**Attack timeline.** Everything involving `10.0.0.50`, bucketed into 2-minute intervals. The kill chain reads left to right: port scan (2:30), brute force (2:40), DNS tunneling and exfiltration (~3:00–3:08), then a C2 beacon every minute for the rest of the hour.
+**Attack timeline.** Everything involving `10.0.0.50`, bucketed into 2-minute intervals. The kill chain reads left to right: port scan, brute force, then DNS tunneling and bulk exfiltration, with a C2 beacon every minute for the rest of the hour. *(The clock times on this panel are 5 hours late. Packet-level verification found a timezone bug in the log pipeline; see [Investigation](#investigation).)*
 
 ![Attack timeline, port scan and brute force panels](screenshots/dashboard_2_timeline.png)
 
@@ -141,6 +141,26 @@ All five detections are combined into a single Splunk dashboard ([`dashboards/so
 ![Beacon, DNS tunneling and exfiltration panels](screenshots/dashboard_3_beacon_dns_exfil.png)
 
 To load it: in Splunk, create a new **Classic** dashboard, open **Source**, and paste in the XML.
+
+---
+
+## Investigation
+
+Every alert was verified against the raw capture in Wireshark before being reported. The full write-up, with timeline, indicators of compromise, MITRE ATT&CK mapping and recommendations, is in **[`reports/incident_report.md`](reports/incident_report.md)**.
+
+Two pieces of packet evidence that the SIEM could not show:
+
+**The moment the attacker found a way in.** Of 1,090 scan probes, 1,089 were refused. One was accepted: at 09:30:00.011, `10.0.0.50` answered on port 22.
+
+![SSH found open](screenshots/wireshark/ws_02b_ssh_port_found_open.jpg)
+
+**The beacon's regularity, packet by packet.** With the time column set to "seconds since previous displayed packet," every one of the 55 check-ins arrives 59.1–61.4 seconds after the last. This is the same calculation the `streamstats` detection performs.
+
+![Beacon intervals in Wireshark](screenshots/wireshark/ws_04_c2_beacon_intervals.jpg)
+
+**Findings the SIEM missed:**
+- **A visibility gap.** The attacker logged in at 09:41:48, but the first beacon didn't appear until 10:00. SSH is encrypted, so whatever happened in those 18 minutes (most likely installing the implant) is invisible on the network and would need host logs to confirm.
+- **A pipeline bug.** Splunk displays every event 5 hours late. `pcap_to_logs.py` writes UTC timestamps without a timezone marker, and Splunk read them as Eastern time. Ordering and intervals are unaffected, so the detections are valid, but absolute times must come from the packets.
 
 ---
 
@@ -165,7 +185,8 @@ The generator is seeded, so every run produces identical data. Load `conn.csv` a
 ├── pcap_to_logs.py        PCAP → conn.csv / dns.csv
 ├── detections/            The five SPL searches, each annotated with logic and MITRE mapping
 ├── dashboards/            Splunk SOC dashboard (Simple XML)
-├── screenshots/           Detection results and dashboard captures
+├── reports/               Incident response report (MITRE ATT&CK mapped)
+├── screenshots/           Detection results, dashboard and Wireshark captures
 ├── lab.pcap               Generated capture
 ├── conn.csv, dns.csv      Generated logs
 └── requirements.txt
@@ -186,4 +207,6 @@ The generator is seeded, so every run produces identical data. Load `conn.csv` a
 - [x] Splunk ingestion
 - [x] Five SPL detections
 - [x] Multi-panel SOC dashboard
-- [ ] Wireshark packet-level forensics and incident report mapped to MITRE ATT&CK
+- [x] Wireshark packet-level forensics and incident report mapped to MITRE ATT&CK
+- [ ] Fix the pipeline timezone bug (write timestamps with a `Z` suffix)
+- [ ] Extend scan detection to horizontal sweeps; add payload-size consistency to the beacon detection

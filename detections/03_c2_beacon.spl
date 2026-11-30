@@ -1,5 +1,5 @@
 # Detection 3 — C2 Beaconing (interval-regularity analytic)
-# MITRE ATT&CK: T1071 Application Layer Protocol / T1571 Non-Standard Port
+# MITRE ATT&CK: T1071.001 Application Layer Protocol: Web Protocols (beacon uses TCP 443)
 # Logic: for each src->dest pair, use streamstats to get the time since the
 #        previous connection, then measure how regular those gaps are via the
 #        coefficient of variation (cv = stdev(gap) / avg(gap)). Low cv = machine-

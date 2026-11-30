@@ -1,5 +1,5 @@
 # Detection 2 — SSH Brute Force
-# MITRE ATT&CK: T1110 Brute Force
+# MITRE ATT&CK: T1110.001 Brute Force: Password Guessing
 # Logic: count SSH (dest_port 22) connections per source->destination pair.
 #        A human retries a few times; an automated attack makes dozens to hundreds.
 # Note: grouping by src AND dest matters. Grouping by src alone also counts the

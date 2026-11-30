@@ -9,3 +9,6 @@ __pycache__/
 # Windows clutter
 Thumbs.db
 desktop.ini
+
+# Personal study notes (not published)
+notes/

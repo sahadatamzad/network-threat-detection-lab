@@ -1,5 +1,6 @@
 # Detection 1 — Port Scan
-# MITRE ATT&CK: T1046 Network Service Discovery / T1595 Active Scanning
+# MITRE ATT&CK: T1595 Active Scanning (external scan; T1046 Network Service Discovery
+#               applies when the same behavior comes from an internal host)
 # Logic: flag any source that contacts an unusually high number of distinct
 #        destination ports. Benign hosts in the lab touch <=2 ports.
 # Expected: 203.0.113.37 with ~209 distinct ports (targets incl. 10.0.0.50)

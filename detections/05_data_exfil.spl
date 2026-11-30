@@ -1,7 +1,8 @@
 # Detection 5 — Data Exfiltration
-# MITRE ATT&CK: T1041 Exfiltration Over C2 Channel / T1048 Exfiltration Over Alternative Protocol
+# MITRE ATT&CK: T1048.002 Exfiltration Over Asymmetric Encrypted Non-C2 Protocol
+#               (data went to a drop site separate from the C2 server)
 # Logic: total outbound bytes per src->dest pair; flag anything over ~1 MB.
-#        The largest benign flow in the lab is ~400 bytes.
+#        The largest benign src->dest total in the lab is under 3,000 bytes.
 # Expected: 10.0.0.50 -> 198.51.100.23, ~1.34 MB out
 
 index=netlab sourcetype=netlab:conn

@@ -13,12 +13,12 @@
 index=netlab sourcetype=netlab:conn
 | stats dc(dest_port) as v, values(dest) as d by src
 | where v > 50
-| eval detection="1. Port scan", mitre="T1046 / T1595", external_host=src, internal_host=mvjoin(d, ", "), evidence=v." distinct ports probed"
+| eval detection="1. Port scan", mitre="T1595", external_host=src, internal_host=mvjoin(d, ", "), evidence=v." distinct ports probed"
 | fields detection mitre internal_host external_host evidence
 | append [ search index=netlab sourcetype=netlab:conn dest_port=22
     | stats count as v by src dest
     | where v > 20
-    | eval detection="2. SSH brute force", mitre="T1110", external_host=src, internal_host=dest, evidence=v." login attempts"
+    | eval detection="2. SSH brute force", mitre="T1110.001", external_host=src, internal_host=dest, evidence=v." login attempts"
     | fields detection mitre internal_host external_host evidence ]
 | append [ search index=netlab sourcetype=netlab:conn
     | sort 0 src dest _time
@@ -28,7 +28,7 @@ index=netlab sourcetype=netlab:conn
     | stats count as n, avg(gap) as a, stdev(gap) as s by src dest
     | eval cv=round(s / a, 3)
     | where n >= 20 AND a > 5 AND cv < 0.1
-    | eval detection="3. C2 beacon", mitre="T1071 / T1571", internal_host=src, external_host=dest, evidence="check-in every ".round(a, 1)."s, cv ".cv
+    | eval detection="3. C2 beacon", mitre="T1071.001", internal_host=src, external_host=dest, evidence="check-in every ".round(a, 1)."s, cv ".cv
     | fields detection mitre internal_host external_host evidence ]
 | append [ search index=netlab sourcetype=netlab:dns
     | rex field=query "(?<parent_domain>[^.]+\.[^.]+)$"
@@ -39,7 +39,7 @@ index=netlab sourcetype=netlab:conn
 | append [ search index=netlab sourcetype=netlab:conn
     | stats sum(bytes_out) as b by src dest
     | where b > 1000000
-    | eval detection="5. Data exfiltration", mitre="T1041 / T1048", internal_host=src, external_host=dest, evidence=round(b / 1024 / 1024, 2)." MiB outbound"
+    | eval detection="5. Data exfiltration", mitre="T1048.002", internal_host=src, external_host=dest, evidence=round(b / 1024 / 1024, 2)." MiB outbound"
     | fields detection mitre internal_host external_host evidence ]
     ]]></query>
     <earliest>0</earliest>
@@ -136,7 +136,7 @@ index=netlab (src="10.0.0.50" OR dest="10.0.0.50")
           <latest>now</latest>
         </search>
         <option name="charting.chart">column</option>
-                <option name="charting.axisY.scale">log</option>
+        <option name="charting.axisY.scale">log</option>
         <option name="charting.axisTitleX.text">Time (Jan 15, 2026)</option>
         <option name="charting.axisTitleY.text">Events (log scale)</option>
         <option name="charting.legend.placement">bottom</option>
