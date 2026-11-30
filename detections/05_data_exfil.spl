@@ -1,0 +1,11 @@
+# Detection 5 — Data Exfiltration
+# MITRE ATT&CK: T1041 Exfiltration Over C2 Channel / T1048 Exfiltration Over Alternative Protocol
+# Logic: total outbound bytes per src->dest pair; flag anything over ~1 MB.
+#        The largest benign flow in the lab is ~400 bytes.
+# Expected: 10.0.0.50 -> 198.51.100.23, ~1.34 MB out
+
+index=netlab sourcetype=netlab:conn
+| stats sum(bytes_out) as total_out by src, dest
+| where total_out > 1000000
+| sort - total_out
+| eval MB_out = round(total_out / 1024 / 1024, 2)

@@ -1,0 +1,13 @@
+# Detection 4 — DNS Tunneling
+# MITRE ATT&CK: T1048.003 Exfiltration Over Unencrypted Non-C2 Protocol / T1071.004 DNS
+# Logic: extract the parent domain from each query, then look for one source
+#        sending many queries with unusually long subdomain labels to a single
+#        domain. Normal labels are ~6-9 chars; tunneled data produces 30-50.
+# Expected: 10.0.0.50 -> exfil-c2.com, ~180 queries, avg label ~40, max 50
+
+index=netlab sourcetype=netlab:dns
+| rex field=query "(?<parent_domain>[^.]+\.[^.]+)$"
+| stats count as queries, avg(longest_label) as avg_label_len, max(longest_label) as max_label_len, dc(query) as unique_subdomains by src, parent_domain
+| eval avg_label_len = round(avg_label_len, 1)
+| where queries > 20 AND avg_label_len > 20
+| sort - queries

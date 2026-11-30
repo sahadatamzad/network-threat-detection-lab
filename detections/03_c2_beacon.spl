@@ -1,0 +1,19 @@
+# Detection 3 — C2 Beaconing (interval-regularity analytic)
+# MITRE ATT&CK: T1071 Application Layer Protocol / T1571 Non-Standard Port
+# Logic: for each src->dest pair, use streamstats to get the time since the
+#        previous connection, then measure how regular those gaps are via the
+#        coefficient of variation (cv = stdev(gap) / avg(gap)). Low cv = machine-
+#        like regularity. avg_interval > 5 excludes fast-but-irregular activity
+#        (port scan, brute force) so the analytic flags REGULAR, not just FREQUENT.
+# Expected: 10.0.0.50 -> 203.0.113.37, ~55 beacons, ~60s interval, cv ~0.014
+
+index=netlab sourcetype=netlab:conn
+| sort 0 src dest _time
+| streamstats current=f last(_time) as prev_time by src dest
+| eval gap = _time - prev_time
+| where isnotnull(gap)
+| stats count as beacons, avg(gap) as avg_interval, stdev(gap) as jitter by src dest
+| eval cv = round(jitter / avg_interval, 3)
+| eval avg_interval = round(avg_interval, 1), jitter = round(jitter, 2)
+| where beacons >= 20 AND avg_interval > 5 AND cv < 0.1
+| sort cv

@@ -1,0 +1,10 @@
+# Detection 1 — Port Scan
+# MITRE ATT&CK: T1046 Network Service Discovery / T1595 Active Scanning
+# Logic: flag any source that contacts an unusually high number of distinct
+#        destination ports. Benign hosts in the lab touch <=2 ports.
+# Expected: 203.0.113.37 with ~209 distinct ports (targets incl. 10.0.0.50)
+
+index=netlab sourcetype=netlab:conn
+| stats dc(dest_port) as distinct_ports, values(dest) as targets by src
+| where distinct_ports > 50
+| sort - distinct_ports

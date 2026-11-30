@@ -1,0 +1,13 @@
+# Detection 2 — SSH Brute Force
+# MITRE ATT&CK: T1110 Brute Force
+# Logic: count SSH (dest_port 22) connections per source->destination pair.
+#        A human retries a few times; an automated attack makes dozens to hundreds.
+# Note: grouping by src AND dest matters. Grouping by src alone also counts the
+#       port scan's single port-22 probe against every scanned host, inflating the
+#       total and listing hosts that were scanned but never brute-forced.
+# Expected: 203.0.113.37 -> 10.0.0.50 with ~160 attempts (one row)
+
+index=netlab sourcetype=netlab:conn dest_port=22
+| stats count as attempts by src, dest
+| where attempts > 20
+| sort - attempts
