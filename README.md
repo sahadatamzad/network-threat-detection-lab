@@ -4,6 +4,8 @@ A blue-team detection engineering lab built end to end. It generates realistic n
 
 **Stack:** Python · Scapy · Wireshark · Splunk · SPL · MITRE ATT&CK
 
+![SOC dashboard overview](screenshots/dashboard_1_overview.png)
+
 ---
 
 ## Results at a glance
@@ -126,6 +128,22 @@ index=netlab sourcetype=netlab:conn
 
 ---
 
+## SOC dashboard
+
+All five detections are combined into a single Splunk dashboard ([`dashboards/soc_dashboard.xml`](dashboards/soc_dashboard.xml)). A base search runs every detection once and normalizes the results into one table, which feeds the KPI tiles and the correlation panel. The remaining panels visualize each attack against the benign baseline.
+
+**Attack timeline.** Everything involving `10.0.0.50`, bucketed into 2-minute intervals. The kill chain reads left to right: port scan (2:30), brute force (2:40), DNS tunneling and exfiltration (~3:00–3:08), then a C2 beacon every minute for the rest of the hour.
+
+![Attack timeline, port scan and brute force panels](screenshots/dashboard_2_timeline.png)
+
+**Beacon, DNS and exfiltration.** The beacon interval holds flat at ~60 s across every check-in. `exfil-c2.com` labels average 39.8 characters against 6–10 for normal domains. On a log scale, the 1.4 MB exfiltration transfer sits more than two orders of magnitude above every benign flow.
+
+![Beacon, DNS tunneling and exfiltration panels](screenshots/dashboard_3_beacon_dns_exfil.png)
+
+To load it: in Splunk, create a new **Classic** dashboard, open **Source**, and paste in the XML.
+
+---
+
 ## Running it
 
 Requires Python 3 and Scapy.
@@ -146,7 +164,8 @@ The generator is seeded, so every run produces identical data. Load `conn.csv` a
 ├── generate_traffic.py    Scapy traffic generator (benign baseline + 5 attacks)
 ├── pcap_to_logs.py        PCAP → conn.csv / dns.csv
 ├── detections/            The five SPL searches, each annotated with logic and MITRE mapping
-├── screenshots/           Splunk results for each detection
+├── dashboards/            Splunk SOC dashboard (Simple XML)
+├── screenshots/           Detection results and dashboard captures
 ├── lab.pcap               Generated capture
 ├── conn.csv, dns.csv      Generated logs
 └── requirements.txt
@@ -166,5 +185,5 @@ The generator is seeded, so every run produces identical data. Load `conn.csv` a
 - [x] Traffic generator and log pipeline
 - [x] Splunk ingestion
 - [x] Five SPL detections
-- [ ] Multi-panel SOC dashboard
+- [x] Multi-panel SOC dashboard
 - [ ] Wireshark packet-level forensics and incident report mapped to MITRE ATT&CK

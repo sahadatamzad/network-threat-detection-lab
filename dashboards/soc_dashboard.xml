@@ -1,0 +1,272 @@
+<dashboard version="1.1" theme="dark">
+  <label>Network Threat Detection - SOC Overview</label>
+  <description>Five SPL detections over synthetic lab traffic (index=netlab), correlated to a single compromised host.</description>
+
+  <!-- ================================================================
+       BASE SEARCH: runs all five detections and normalizes each result
+       into one row (detection, MITRE technique, internal host, external
+       host, evidence). Several panels below post-process this search,
+       so the detections run once and feed the KPIs and the table.
+       ================================================================ -->
+  <search id="corr">
+    <query><![CDATA[
+index=netlab sourcetype=netlab:conn
+| stats dc(dest_port) as v, values(dest) as d by src
+| where v > 50
+| eval detection="1. Port scan", mitre="T1046 / T1595", external_host=src, internal_host=mvjoin(d, ", "), evidence=v." distinct ports probed"
+| fields detection mitre internal_host external_host evidence
+| append [ search index=netlab sourcetype=netlab:conn dest_port=22
+    | stats count as v by src dest
+    | where v > 20
+    | eval detection="2. SSH brute force", mitre="T1110", external_host=src, internal_host=dest, evidence=v." login attempts"
+    | fields detection mitre internal_host external_host evidence ]
+| append [ search index=netlab sourcetype=netlab:conn
+    | sort 0 src dest _time
+    | streamstats current=f last(_time) as prev_time by src dest
+    | eval gap=_time - prev_time
+    | where isnotnull(gap)
+    | stats count as n, avg(gap) as a, stdev(gap) as s by src dest
+    | eval cv=round(s / a, 3)
+    | where n >= 20 AND a > 5 AND cv < 0.1
+    | eval detection="3. C2 beacon", mitre="T1071 / T1571", internal_host=src, external_host=dest, evidence="check-in every ".round(a, 1)."s, cv ".cv
+    | fields detection mitre internal_host external_host evidence ]
+| append [ search index=netlab sourcetype=netlab:dns
+    | rex field=query "(?<parent_domain>[^.]+\.[^.]+)$"
+    | stats count as q, avg(longest_label) as l by src parent_domain
+    | where q > 20 AND l > 20
+    | eval detection="4. DNS tunneling", mitre="T1048.003 / T1071.004", internal_host=src, external_host=parent_domain, evidence=q." queries, avg label ".round(l, 1)." chars"
+    | fields detection mitre internal_host external_host evidence ]
+| append [ search index=netlab sourcetype=netlab:conn
+    | stats sum(bytes_out) as b by src dest
+    | where b > 1000000
+    | eval detection="5. Data exfiltration", mitre="T1041 / T1048", internal_host=src, external_host=dest, evidence=round(b / 1024 / 1024, 2)." MiB outbound"
+    | fields detection mitre internal_host external_host evidence ]
+    ]]></query>
+    <earliest>0</earliest>
+    <latest>now</latest>
+  </search>
+
+  <!-- ===================== ROW 1: KPIs ===================== -->
+  <row>
+    <panel>
+      <title>Connections analyzed</title>
+      <single>
+        <search>
+          <query>index=netlab sourcetype=netlab:conn | stats count</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </single>
+    </panel>
+    <panel>
+      <title>DNS queries analyzed</title>
+      <single>
+        <search>
+          <query>index=netlab sourcetype=netlab:dns | stats count</query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Detections fired</title>
+      <single>
+        <search base="corr">
+          <query>stats count</query>
+        </search>
+        <option name="drilldown">none</option>
+        <option name="underLabel">of 5 detections</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Most-implicated internal host</title>
+      <single>
+        <search base="corr">
+          <query><![CDATA[
+makemv delim=", " internal_host
+| mvexpand internal_host
+| stats count as hits by internal_host
+| sort - hits
+| head 1
+| eval result=internal_host." (".hits." of 5)"
+| fields result
+          ]]></query>
+        </search>
+        <option name="drilldown">none</option>
+      </single>
+    </panel>
+  </row>
+
+  <!-- ===================== ROW 2: Correlation ===================== -->
+  <row>
+    <panel>
+      <title>Alert correlation: every detection, one host</title>
+      <table>
+        <search base="corr">
+          <query>table detection mitre internal_host external_host evidence | sort detection</query>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ===================== ROW 3: Timeline ===================== -->
+  <row>
+    <panel>
+      <title>Attack timeline for 10.0.0.50</title>
+      <chart>
+        <search>
+          <query><![CDATA[
+index=netlab (src="10.0.0.50" OR dest="10.0.0.50")
+| eval activity=case(
+    sourcetype=="netlab:dns", "4. DNS tunneling",
+    dest=="198.51.100.23", "5. Data exfiltration",
+    dest=="203.0.113.37", "3. C2 beacon",
+    tonumber(dest_port)==22, "2. SSH brute force",
+    true(), "1. Port scan")
+| eval bucket=floor(_time / 120) * 120
+| chart count over bucket by activity
+| rename bucket as _time
+| sort _time
+          ]]></query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">column</option>
+                <option name="charting.axisY.scale">log</option>
+        <option name="charting.axisTitleX.text">Time (Jan 15, 2026)</option>
+        <option name="charting.axisTitleY.text">Events (log scale)</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.drilldown">none</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ===================== ROW 4: Scan + Brute force ===================== -->
+  <row>
+    <panel>
+      <title>1. Port scan: distinct ports per source</title>
+      <chart>
+        <search>
+          <query><![CDATA[
+index=netlab sourcetype=netlab:conn
+| stats dc(dest_port) as distinct_ports by src
+| sort - distinct_ports
+| head 10
+          ]]></query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.chart.showDataLabels">all</option>
+        <option name="charting.axisTitleX.text">Source</option>
+        <option name="charting.axisTitleY.text">Distinct destination ports</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.drilldown">none</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>2. SSH brute force: port-22 connections per pair</title>
+      <chart>
+        <search>
+          <query><![CDATA[
+index=netlab sourcetype=netlab:conn dest_port=22
+| eval pair=src." -> ".dest
+| stats count as attempts by pair
+| sort - attempts
+| head 10
+          ]]></query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.chart.showDataLabels">all</option>
+        <option name="charting.axisTitleX.text">Source -> destination</option>
+        <option name="charting.axisTitleY.text">SSH connections</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.drilldown">none</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ===================== ROW 5: Beacon + DNS ===================== -->
+  <row>
+    <panel>
+      <title>3. C2 beacon: interval between check-ins (10.0.0.50 -> 203.0.113.37)</title>
+      <chart>
+        <search>
+          <query><![CDATA[
+index=netlab sourcetype=netlab:conn src="10.0.0.50" dest="203.0.113.37"
+| sort 0 _time
+| streamstats current=f last(_time) as prev_time
+| eval interval_s=round(_time - prev_time, 2)
+| where isnotnull(interval_s)
+| streamstats count as check_in
+| table check_in interval_s
+          ]]></query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">line</option>
+        <option name="charting.axisY.minimumNumber">0</option>
+        <option name="charting.axisY.maximumNumber">90</option>
+        <option name="charting.axisTitleX.text">Check-in #</option>
+        <option name="charting.axisTitleY.text">Interval (s)</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.drilldown">none</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>4. DNS tunneling: average subdomain label length by domain</title>
+      <chart>
+        <search>
+          <query><![CDATA[
+index=netlab sourcetype=netlab:dns
+| rex field=query "(?<parent_domain>[^.]+\.[^.]+)$"
+| stats avg(longest_label) as avg_label_len by parent_domain
+| eval avg_label_len=round(avg_label_len, 1)
+| sort - avg_label_len
+          ]]></query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.chart.showDataLabels">all</option>
+        <option name="charting.axisTitleX.text">Domain</option>
+        <option name="charting.axisTitleY.text">Avg label length (chars)</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.drilldown">none</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ===================== ROW 6: Exfil ===================== -->
+  <row>
+    <panel>
+      <title>5. Data exfiltration: outbound bytes per pair (log scale)</title>
+      <chart>
+        <search>
+          <query><![CDATA[
+index=netlab sourcetype=netlab:conn
+| eval pair=src." -> ".dest
+| stats sum(bytes_out) as bytes_out by pair
+| sort - bytes_out
+| head 10
+          ]]></query>
+          <earliest>0</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.chart.showDataLabels">all</option>
+        <option name="charting.axisY.scale">log</option>
+        <option name="charting.axisTitleX.text">Source -> destination</option>
+        <option name="charting.axisTitleY.text">Bytes out (log scale)</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.drilldown">none</option>
+      </chart>
+    </panel>
+  </row>
+</dashboard>
